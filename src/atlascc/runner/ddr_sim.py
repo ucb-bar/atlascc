@@ -248,6 +248,22 @@ def _device_span(deployment):
     return window['address'], span
 
 
+def _dma_limits(deployment, base, size):
+    """Load and store bytes from the window base, as the deploy gate allows: loads also reach a resident arena or
+    in-window parameters, and stores end where in-window parameters begin."""
+    window = deployment['window']
+    if window['address'] != base:
+        raise TransportError('simulator device base differs from the DDR placement')
+    resident, parameters = deployment.get('resident'), deployment.get('parameters') or {}
+    load = store = window['bytes']
+    if resident:
+        load += resident['bytes']
+    elif parameters.get('packed_weights') or any('table_parameter' in call for call in deployment.get('calls', ())):
+        store = parameters['address'] - base
+        load = store + parameters['bytes']
+    return min(size, load), min(size, store)
+
+
 def _worker(path):
     """Run Spike from the entry over the DDR file; exit 0 at completion, 3 at a failing status, else an error.
 
@@ -275,7 +291,8 @@ def _worker(path):
                        [owned_tools()['spike_atlas.cc']], safe_path(request['cache']), '.so')
     if shutil.which('dtc') is None:
         raise ValueError('dtc on PATH is required to attach the simulated Atlas devices')
-    runtime = step_runtime(request, work, base, size, resident_images=schedule)
+    runtime = step_runtime(request, work, base, size, resident_images=schedule, dma_memory='dram',
+                           dma_limits=_dma_limits(deployment, base, size))
     descriptor = os.open(request['ddr'], os.O_RDWR)
     runtime.memory = mmap.mmap(descriptor, size, offset=base - request['ddr_base'])  # the device sees DDR itself
     os.close(descriptor)

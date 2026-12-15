@@ -1,10 +1,10 @@
 # atlascc
 
-The atlascc flow goes from [atlas-torchao](https://github.com/ucb-ee290c/atlas-torchao) (exports the FP8 model) → [model2MLIR](https://github.com/ucb-bar/model2MLIR) (turns the FX graph into MLIR) → [Merlin](https://github.com/ucb-bar/merlin) (splits the model into regions and manages the runtime) → [atlas-mlir](https://github.com/ucb-bar/atlas-mlir) (lowers the regions to Atlas instructions and host C) → [Baremetal-IDE](https://github.com/ucb-bar/Baremetal-IDE) (builds the RISC-V ELF) → a PCB, or simulation ([Spike](https://github.com/riscv-software-src/riscv-isa-sim) for the host, [npu_model](https://github.com/ucb-ee194-tapeout/npu_model) for Atlas).
+The atlascc flow goes from [atlas-torchao](https://github.com/ucb-ee290c/atlas-torchao) (exports the FP8 model) → [model2MLIR](https://github.com/ucb-bar/model2MLIR) (turns the FX graph into MLIR) → [Merlin](https://github.com/ucb-bar/merlin) (splits the model into regions and manages the runtime) → [atlas-mlir](https://github.com/ucb-bar/atlas-mlir) (lowers the regions to Atlas instructions and host C) → [Baremetal-IDE](https://github.com/ucb-bar/Baremetal-IDE) (builds the RISC-V ELF) → a PCB, or simulation ([Spike](https://github.com/riscv-software-src/riscv-isa-sim) for the host, [penguin-perfmodel](https://github.com/ucb-ee194-tapeout/penguin-perfmodel) for Atlas).
 
 ## Setup
 
-You need Linux x86-64 with Bash, Git, a package manager (conda, mamba, or micromamba), about 15 GB of disk space, and network access.
+You need Linux x86-64 with Bash, Git, a package manager (conda, mamba, or micromamba), about 22 GB of disk space, and network access.
 
 This branch pins compiler and Merlin revisions that need to be published before setup can fetch them from the configured URLs.
 
@@ -14,6 +14,8 @@ cd atlascc
 ./setup.sh          # build the compiler, its dependencies, and Spike
 source ./activate   # put atlascc on your PATH
 ```
+
+Keep the Torch and TorchAO versions installed by `./setup.sh`, even if `pip check` reports a conflict with atlas-torchao.
 
 ### On [BWRC machines](https://github.com/ucb-ee194-tapeout/chipyard-lab/blob/main/lab1/chipyardlab.md#tour-of-bwrc-compute)
 
@@ -27,13 +29,13 @@ source /bwrcq/scratch/reednicolas/atlascc/activate
 
 `atlascc deploy EXPORT -o OUT` compiles an export into a fresh directory. By default it places the program in DDR. Use `--jtag` to place it in on-chip scratchpad and load it over JTAG.
 
-Before linking the ELF, `deploy` checks the whole compiled program. The generated host C runs natively on the build machine, each Atlas launch runs in npu_model, and the outputs must match, byte for byte, the exported FP8 model evaluated independently from its atlas-torchao archive.
+Before linking the ELF, `deploy` checks the whole compiled program. The generated host C runs natively on the build machine, each Atlas launch runs in penguin-perfmodel, and the outputs must match, byte for byte, the exported FP8 model evaluated independently from its atlas-torchao archive.
 
-`atlascc run OUT --simulate` runs a deployment in simulation (Spike for the host, npu_model for Atlas). Live PCB runs require a JTAG deployment, a declared OpenOCD build, and an accessible UART device. Set `NOV_OPENOCD` to the executable path. The runner expects the board UART at `/dev/serial/by-id/usb-FTDI_Dual_RS232-HS-if01-port0`.
+`atlascc run OUT --simulate` runs a deployment in simulation (Spike for the host, penguin-perfmodel for Atlas). Live PCB runs require a JTAG deployment, a declared OpenOCD build, and an accessible UART device. Set `NOV_OPENOCD` to the executable path. The runner expects the board UART at `/dev/serial/by-id/usb-FTDI_Dual_RS232-HS-if01-port0`.
 
 ```bash
 python examples/export_k32.py out/k32-export   # quantize the K32 PyTorch module to FP8 and export it
-atlascc deploy out/k32-export -o out/k32       # compile, check the host C on the build machine and Atlas code in npu_model, build the ELF
+atlascc deploy out/k32-export -o out/k32       # compile, check the host C on the build machine and Atlas code in penguin-perfmodel, build the ELF
 atlascc run out/k32 --simulate
 ```
 
@@ -58,7 +60,7 @@ atlascc run out/kernel --simulate
 
 ## Manual CI
 
-From a checkout on any BWRC machine, this check builds a fresh install, deploys K32 and K64 for DDR and K32 for JTAG through the npu_model check, and runs their ELFs in simulation (Spike and npu_model).
+From a checkout on any BWRC machine, this check builds a fresh install, deploys K32 and K64 for DDR and K32 for JTAG through the penguin-perfmodel check, and runs their ELFs in simulation (Spike and penguin-perfmodel).
 
 ```bash
 scripts/ci.sh /absolute/new/folder
