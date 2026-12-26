@@ -109,6 +109,9 @@ def deployment_preflight(out):
     ready.unlink(missing_ok=True)
     temporary = None
     try:
+        status = json.loads((out / 'deploy-status.json').read_text())
+        for fixture in range(1, status.get('fixtures', 1)):
+            deployment_preflight(out / 'fixtures' / str(fixture))
         inventory = digest(bundle / 'SHA256SUMS')
         logs = dry_preflight(bundle, bundle / 'bench/run_kit.py')
         for name, log in logs.items():

@@ -46,7 +46,7 @@ class RunnerTests(unittest.TestCase):
     def test_both_selections_and_all_output_bytes(self):
         k=load(self.root);self.assertEqual(len(k['references']),2)
         self.assertEqual(len(load(self.root,'negative/chip.elf')['negative']),2)
-        log=('KIT STATUS 0 CYCLES 9\n'+''.join('KIT HASH %s %s %s\n'%(r['name'],r['role'],r['sha256']) for r in self.m['expected_hashes'])+'KIT COMPLETE\n').encode()
+        log=('KIT STATUS 0 CYCLES 9\nKIT TICKS LOAD 1 START 2 WAIT 3 CALLS 7\n'+''.join('KIT HASH %s %s %s\n'%(r['name'],r['role'],r['sha256']) for r in self.m['expected_hashes'])+'KIT COMPLETE\n').encode()
         self.assertEqual(console_errors(self.m,log,'KIT'),[])
         self.assertTrue(console_errors(self.m,log,'OTHER'))
         self.assertTrue(console_errors(self.m,log+ b'KIT COMPLETE\n','KIT'))

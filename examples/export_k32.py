@@ -8,6 +8,7 @@ one is an error, never a skip.
 import hashlib
 import inspect
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -36,19 +37,19 @@ def build64():
     return LinearRelu(64).to(torch.bfloat16)
 
 
-def main(root, width=32):
+def export(factory, make_cases, root):
+    """Quantize the module that factory returns, export it to root, and check the bundle."""
     if torch.__version__ != PINNED_TORCH:
-        raise SystemExit(f"export_k32: needs torch {PINNED_TORCH}, found {torch.__version__}; run ./setup.sh")
+        raise SystemExit(f"needs torch {PINNED_TORCH}, found {torch.__version__}; run ./setup.sh")
     activate()
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
     torch.manual_seed(17)
-    cases = [(torch.randn(32, width, dtype=torch.bfloat16, generator=torch.Generator().manual_seed(seed)),)
-             for seed in (41, 42)]
+    cases = make_cases()
     from scripts.tile_flow.export_module import export_module
+    from scripts.tile_flow.hw_fixtures import main as hw_fixtures
     from scripts.tile_flow.make_bundle_manifest import main as make_bundle_manifest
 
-    factory = {32: build32, 64: build64}[width]
     result = export_module(factory, cases, cases, algo="atlas_v1_awq_tile_static", out_dir=root)
     manifest = json.loads((root / "export/manifest.json").read_text())
     fresh = json.loads((root / "fx/fresh_process_verification.json").read_text())
@@ -64,9 +65,21 @@ def main(root, width=32):
     }
     failed = [name for name, ok in checks.items() if not ok]
     if failed:
-        raise SystemExit("export_k32: failed " + ", ".join(failed))
+        raise SystemExit("failed " + ", ".join(failed))
     make_bundle_manifest(root)
-    print(f"export_k32: wrote {root}")
+    # Deploy compares a convolution with this replay on MXU1's arithmetic.
+    # Compiling it takes about 20 s, which only a large module earns back.
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # hw_fixtures runs only on CPU
+    hw_fixtures(["--bundle", str(root), "--out", str(root / "hw"), "--units", "mxu1", "--no-compile"])
+    print(f"wrote {root}")
+
+
+def main(root, width=32):
+    def cases():
+        return [(torch.randn(32, width, dtype=torch.bfloat16, generator=torch.Generator().manual_seed(seed)),)
+                for seed in (41, 42)]
+
+    export({32: build32, 64: build64}[width], cases, root)
 
 
 if __name__ == "__main__":

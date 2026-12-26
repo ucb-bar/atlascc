@@ -22,7 +22,7 @@ def receipts(root, bundle, negative=False):
     changed = [x['row']['id'] for x,y in zip(k['references'],k['negative']) if x['data'] != y['data']]
     error = ('UART hash mismatch: ' + changed[0] + '; ' + '; '.join('dump differs from frozen reference: ' + x for x in changed)) if negative else None
     selected = k['negative'] if negative else k['references']
-    uart = ('KIT STATUS 0 CYCLES 9\n' + ''.join('KIT HASH %s %s %s\n' % (x['row']['id'],x['row']['role'],x['sha256']) for x in selected) + 'KIT COMPLETE\n').encode()
+    uart = ('KIT STATUS 0 CYCLES 9\nKIT TICKS LOAD 1 START 2 WAIT 3 CALLS 7\n' + ''.join('KIT HASH %s %s %s\n' % (x['row']['id'],x['row']['role'],x['sha256']) for x in selected) + 'KIT COMPLETE\n').encode()
     (logs/'uart.log').write_bytes(uart)
     (logs/'console-check.txt').write_text('CONSOLE FAIL\n' + ''.join('hash mismatch or missing '+x+'\n' for x in changed) if negative else 'CONSOLE PASS\n')
     selected = k['negative'] if negative else k['references']
@@ -71,7 +71,7 @@ class CheckerTests(unittest.TestCase):
         bundle=self.root/'kit';bundle.mkdir();synthetic(bundle)
         logs,capture=receipts(self.root,bundle)
         def result(): return checker.check(capture,logs,bundle=bundle)
-        for name,changed in [('output-1.bin',b'xxxx'),('uart.log',(logs/'uart.log').read_bytes().replace(b'KIT COMPLETE\n',b'')),('uart.log',(logs/'uart.log').read_bytes().replace(b'STATUS 0 ',b'STATUS 1 ')),('uart.log',(logs/'uart.log').read_bytes().replace(b'HASH result1 ',b'HASH other ')),('summary.json',b'{}')]:
+        for name,changed in [('output-1.bin',b'xxxx'),('uart.log',(logs/'uart.log').read_bytes().replace(b'KIT COMPLETE\n',b'')),('uart.log',(logs/'uart.log').read_bytes().replace(b'STATUS 0 ',b'STATUS 1 ')),('uart.log',(logs/'uart.log').read_bytes().replace(b'KIT TICKS LOAD 1 START 2 WAIT 3 CALLS 7\n',b'')),('uart.log',(logs/'uart.log').read_bytes().replace(b' WAIT 3',b' WAIT')),('uart.log',(logs/'uart.log').read_bytes().replace(b'HASH result1 ',b'HASH other ')),('summary.json',b'{}')]:
             p=logs/name;before=p.read_bytes();p.write_bytes(changed)
             with self.subTest(name=name): self.assertEqual(result().verdict,'FAIL')
             p.write_bytes(before)

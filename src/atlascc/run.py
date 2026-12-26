@@ -10,7 +10,7 @@ import tempfile
 from atlas_mlir.chiprunner import composed as plan, step_inputs
 from atlas_mlir.chiprunner.composed_sim import SimTransport
 from atlas_mlir.chiprunner.kit_manifest import NumericalError, load
-from atlas_mlir.deploy import Refusal, safe_path
+from atlas_mlir.deploy import Refusal, safe_path, verify_placed_kit
 
 from .runner import check_rung, composed_tcl, run_kit, tcl_rpc, transport_log
 from .preflight import require_ready, verify_tools
@@ -196,7 +196,17 @@ def _composed_rung(bundle, logs):
         raise Refusal(f'positive: {failure if failure is not None else stop.reason}') from failure
 
 
-def _board_ddr(out, *, simulate):
+def _run_logs(out, status):
+    logs = Path(tempfile.mkdtemp(prefix='run-', dir=out))
+    fields = ('provider', 'placed_refusal', 'fixture', 'placed_check_sha256', 'placed_compile_sha256')
+    record = {key: status[key] for key in fields if key in status}
+    record.setdefault('provider', 'unrecorded')
+    (logs / 'provider.json').write_text(json.dumps(record, indent=2) + '\n')
+    print(f"PROVIDER {record['provider']}")
+    return logs
+
+
+def _board_ddr(out, *, simulate, status):
     """A board DDR deployment: chip.elf, then its expected-fail negative, loaded into DDR and run (runner/ddr.py).
 
     The deployment's declared transport chooses the link. Simulation runs both on the simulated board, whose DDR
@@ -207,7 +217,7 @@ def _board_ddr(out, *, simulate):
         raise Refusal('no SPI loader for this board yet; atlascc run OUT --simulate runs the deployment '
                       'on the simulated board')
     bundle = safe_path(out / 'kit')
-    logs = Path(tempfile.mkdtemp(prefix='run-', dir=out))
+    logs = _run_logs(out, status)
     verdict = 'FAIL'
     try:
         from .runner.ddr_sim import SimulatedBoard
@@ -255,8 +265,14 @@ def execute(out, *, simulate=False):
     status = json.loads(safe_path(status_path).read_text())
     if status.get('status') not in ('PACKAGED', 'PACKAGED_BLOCKED'):
         raise Refusal('deployment incomplete; bound EXACT, ELF, and packaging required')
+    if (status.get('provider') == 'placed' or 'placed_compile_sha256' in status or 'placed_check_sha256' in status
+            or (out / 'kit/application/image-graph.json').is_file()):
+        verify_placed_kit(out / 'kit', status)
+        if status.get('provider', 'placed') != 'placed':
+            raise Refusal('provider disagrees with placed verification')
+        status['provider'] = 'placed'
     if status.get('transport') == 'spi' and status['status'] == 'PACKAGED':
-        return _board_ddr(out, simulate=simulate)
+        return _board_ddr(out, simulate=simulate, status=status)
     if status.get('transport') != 'jtag':
         raise Refusal(f'deployment declares transport {status.get("transport")!r}; atlascc run knows jtag and spi')
     if status['status'] == 'PACKAGED_BLOCKED' and not simulate:
@@ -265,7 +281,7 @@ def execute(out, *, simulate=False):
     bundle = safe_path(out / 'kit')
     verify_tools(bundle / 'bench')
     manifest = json.loads(safe_path(bundle / 'manifest.json').read_text())
-    logs = Path(tempfile.mkdtemp(prefix='run-', dir=out))
+    logs = _run_logs(out, status)
     verdict = 'FAIL'
     try:
         if 'composed' in manifest:

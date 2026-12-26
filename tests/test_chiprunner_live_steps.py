@@ -119,7 +119,7 @@ def peers(manifest, root, *, status=0, wrong_hash=False, complete=True, reset_fa
                     for i, byte in enumerate(data): memory[row['address'] + i] = (byte + 1) & 0xff
                 produced = bytes(memory[row['address'] + i] for i in range(4))
                 digest = hashlib.sha256(produced[::-1] if wrong_hash else produced).hexdigest()
-                uart['text'] = 'ATLAS STATUS %d CYCLES 9\nATLAS HASH o public_output %s\n' % (status, digest) + ('ATLAS COMPLETE\n' if complete else '')
+                uart['text'] = 'ATLAS STATUS %d CYCLES 9\nATLAS TICKS LOAD 1 START 2 WAIT 3 CALLS 7\nATLAS HASH o public_output %s\n' % (status, digest) + ('ATLAS COMPLETE\n' if complete else '')
             return ''
         def close(self):
             log.append('rpc closed')

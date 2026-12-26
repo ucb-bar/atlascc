@@ -102,4 +102,40 @@ if PATH="$scratch/mock:$PATH" ATLASCC_PREFIX="$prefix" bash "$a/scripts/ci.sh" \
   echo 'FAIL: --shared did not reject an old install for the same checkout' >&2
   result=1
 fi
+
+c=$scratch/c fast=$scratch/fast
+mkdir -p "$c/scripts" "$fast/install.abcdefgh/bin"
+cp "$repo/setup.sh" "$c/"
+cp "$a/scripts/pins.sh" "$c/scripts/"
+printf '#!/usr/bin/env bash\necho rebuild started\nexit 1\n' > "$c/scripts/submodules.sh"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$scratch/mock/conda"
+chmod +x "$c/scripts/submodules.sh" "$scratch/mock/conda"
+git -C "$c" -c init.templateDir= init -q
+git -C "$c" -c user.name=Test -c user.email=test@example.invalid commit -qm initial --allow-empty
+printf '%s\n' "$c" "$(git -C "$c" rev-parse HEAD)" conda build > "$fast/install.abcdefgh/manifest"
+touch "$fast/install.abcdefgh/.done-setup" "$fast/model"
+ln -s install.abcdefgh/manifest "$fast/.atlascc-manifest"
+printf '#!/usr/bin/env bash\ntest -f %q\n' "$fast/model" > "$fast/install.abcdefgh/bin/python"
+chmod +x "$fast/install.abcdefgh/bin/python"
+printf 'export ATLAS_MODEL_CHECKER_PYTHON=%q ATLAS_ROOT=%q\n' "$fast/install.abcdefgh/bin/python" "$c" \
+  > "$fast/install.abcdefgh/env.sh"
+if ! ATLASCC_CONDA="$scratch/mock/conda" ATLASCC_PREFIX="$fast" "$c/setup.sh" > "$scratch/fast.log" 2>&1 ||
+    ! grep -q 'already installed' "$scratch/fast.log"; then
+  cat "$scratch/fast.log" >&2
+  echo 'FAIL: setup did not reuse a complete install' >&2
+  result=1
+fi
+rm -- "$fast/model"
+mkdir "$fast/install.partial0" "$fast/install.foreign0"
+touch "$fast/install.partial0/.atlascc-setup" "$fast"/install.{partial0,foreign0}/setup.log "$fast/install.foreign0/unrelated"
+if ATLASCC_CONDA="$scratch/mock/conda" ATLASCC_PREFIX="$fast" "$c/setup.sh" > "$scratch/missing.log" 2>&1 ||
+    grep -q 'already installed' "$scratch/missing.log" || ! grep -q 'rebuild started' "$fast"/install.*/setup.log; then
+  cat "$scratch/missing.log" >&2
+  echo 'FAIL: setup reused an install whose penguin-perfmodel check failed' >&2
+  result=1
+fi
+if [[ -e $fast/install.partial0 || ! -f $fast/install.foreign0/unrelated || ! -f $fast/install.abcdefgh/.done-setup ]]; then
+  echo 'FAIL: setup did not remove only its own partial install' >&2
+  result=1
+fi
 exit "$result"

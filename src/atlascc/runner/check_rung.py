@@ -129,6 +129,9 @@ def check(capture, logs=None, *, bundle, negative=False, openocd_path=OPENOCD_PA
             hash_lines = [x for x in records if x.startswith(tag + ' HASH')]
             c.test(len(statuses) == 1 and bool(re.fullmatch(re.escape(tag) + r' STATUS 0 CYCLES [0-9]+', statuses[0])),
                    'successful status', '63,65,74', 'exactly one status zero with decimal cycle count')
+            ticks = [x for x in records if x.startswith(tag + ' TICKS')]
+            c.test(len(ticks) == 1 and bool(re.fullmatch(re.escape(tag) + r' TICKS LOAD [0-9]+ START [0-9]+ WAIT [0-9]+ CALLS [0-9]+', ticks[0])),
+                   'host ticks', '63,65,74', 'exactly one record with the load, start, wait, and call cycles')
             c.test(completes == [tag + ' COMPLETE'], 'exact completion', '63,65,74', 'exactly one completion record')
             expected_hashes = dict(hashes)
             if negative:
@@ -142,7 +145,7 @@ def check(capture, logs=None, *, bundle, negative=False, openocd_path=OPENOCD_PA
                 predicted = negative and match and negative_hashes.get((match[1], match[2])) == match[3]
                 if re.match('^' + re.escape(tag) + r' STATUS -?[1-9][0-9]* CYCLES ', line) or (mismatch and not predicted):
                     c.add('FAIL', 'numerical evidence', '76', line + '; takes precedence over transport faults')
-            allowed = statuses + completes + hash_lines
+            allowed = statuses + ticks + completes + hash_lines
             extra = [x for x in records if x not in allowed and
                      not re.fullmatch(r'WARNING: address 0x[0-9a-f]+ is not aligned to the request size of 64', x)]
             c.test(not extra and normalized.endswith('\n'), 'UART framing', '63,65,78', 'no unexplained bytes or unterminated record')

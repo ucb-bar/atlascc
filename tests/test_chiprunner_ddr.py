@@ -68,7 +68,7 @@ class ScriptedBoard(ddr.Transport):
 
     def start(self, entry, tohost):
         self.started.append((entry, tohost))
-        lines = [f'{self.run["tag"]} STATUS 0 CYCLES 1']
+        lines = [f'{self.run["tag"]} STATUS 0 CYCLES 1', f'{self.run["tag"]} TICKS LOAD 1 START 2 WAIT 3 CALLS 7']
         for row, data in zip(self.run['hash_ranges'], self.outputs):
             self.write(row['address'], data)
             digest = self.report or hashlib.sha256(data).hexdigest()
@@ -328,8 +328,11 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(board.writes, 0)
 
     def test_front_door_refuses_an_undeclared_transport(self):
-        for status in (dict(status='PACKAGED'), dict(status='PACKAGED', transport='uart')):
-            (self.out / 'deploy-status.json').write_text(json.dumps(status))
+        path = self.out / 'deploy-status.json'
+        packaged = json.loads(path.read_text())
+        del packaged['transport']
+        for status in (packaged, packaged | dict(transport='uart')):
+            path.write_text(json.dumps(status))
             with self.subTest(status=status), self.assertRaisesRegex(Refusal, 'declares transport .*knows jtag and spi'):
                 deployment_run.execute(self.out)
 
@@ -353,9 +356,33 @@ class DeviceSpanTests(unittest.TestCase):
             self.span(window=window, allocations=[dict(address=0x80012000, bytes=64)])
 
 
+class DmaLimitTests(unittest.TestCase):
+    def test_in_window_parameters_are_loaded_and_never_stored(self):
+        import atlas_mlir
+        sys.path.insert(0, str(Path(atlas_mlir.__file__).parent / 'exactness'))
+        self.addCleanup(sys.path.remove, sys.path[0])
+        from penguin_runtime import check_dma_bounds, dma_window
+        base, window = 0x80010000, dict(address=0x80010000, bytes=0x10000)
+        parameters = dict(address=base + 0x8000, bytes=0x1000)
+        row = lambda op, address: dict(op=op, addr=address, bytes=64, vmem=0, mem='dram', cycle=0)
+        for deployment in (dict(window=window, parameters=dict(parameters, packed_weights={'w': {}})),
+                           dict(window=window, parameters=parameters, calls=[dict(table_parameter='t')])):
+            load, store = ddr_sim._dma_limits(deployment, base, 0x20000)
+            self.assertEqual((load, store), (0x9000, 0x8000))
+            bounds = dma_window(base, load, store, memory='dram')
+            check_dma_bounds([row('load', parameters['address']), row('store', parameters['address'] - 64)], bounds, 0)
+            with self.assertRaisesRegex(AssertionError, 'leaves published window'):
+                check_dma_bounds([row('store', parameters['address'])], bounds, 0)
+        self.assertEqual(ddr_sim._dma_limits(dict(window=window, parameters=parameters), base, 0x20000), (0x10000, 0x10000))
+        self.assertEqual(ddr_sim._dma_limits(dict(window=window, resident=dict(bytes=0x800)), base, 0x10400), (0x10400, 0x10000))
+        with self.assertRaisesRegex(TransportError, 'device base differs'):
+            ddr_sim._dma_limits(dict(window=window), base + 0x1000, 0x20000)
+
+
 class FlakyBoard(ddr_sim.SimulatedBoard):
-    """The simulated board with a link that drops on one write or flips a byte of one chunk."""
-    fail_write = corrupt = None
+    """The simulated board with a link that drops on one write or flips a byte of one chunk, or a program that stores a
+    byte where it may not."""
+    fail_write = corrupt = stray = None
 
     def write(self, address, data):
         self.writes = getattr(self, 'writes', 0) + 1
@@ -364,6 +391,12 @@ class FlakyBoard(ddr_sim.SimulatedBoard):
         if address == self.corrupt:
             data = bytes([data[0] ^ 1]) + data[1:]
         super().write(address, data)
+
+    def records(self, *args):
+        text = super().records(*args)
+        if self.stray is not None:
+            self.write(self.stray, bytes([self.read(self.stray, 1)[0] ^ 1]))
+        return text
 
 
 class SimulatedBoardTests(unittest.TestCase):
@@ -432,6 +465,19 @@ class SimulatedBoardTests(unittest.TestCase):
         other = ddr_sim.SimulatedBoard(self.root / 'other', self.bundle, 'another-board', self.run['ddr'])
         self.assertEqual(other.identify()['board'], 'another-board')
 
+    def test_the_room_below_a_resident_arena_takes_no_disk(self):
+        base, size = self.run['ddr']['address'], 1 << 28
+        window = dict(address=base + 0x10000, bytes=size - 0x20000)
+        bundle = self.root / 'bundle'; bundle.mkdir()
+        (bundle / 'manifest.json').write_text(json.dumps(dict(deployment=dict(
+            window=window, allocations=[dict(address=window['address'], bytes=100)], inputs=[], outputs=[], provider={},
+            resident=dict(address=base + size - 0x10000, bytes=0x10000)))))
+        board = ddr_sim.SimulatedBoard(self.root / 'sparse', bundle, 'synthetic-board', dict(address=base, bytes=size))
+        self.addCleanup(board.close)
+        self.assertLess(board.path.stat().st_blocks * 512, 1 << 20)
+        self.assertEqual(board.read(base, 0x11000), b'\xa5' * 0x11000)
+        self.assertEqual(board.read(base + size - 0x10000, 0x10000), b'\xa5' * 0x10000)
+
     def test_a_program_that_writes_a_resumed_read_only_chunk_fails_its_next_run(self):
         board = self.board()
         ddr.execute(self.bundle, board, self.root / 'positive')
@@ -444,6 +490,19 @@ class SimulatedBoardTests(unittest.TestCase):
         self.assertIn('RUN FAIL', printed.getvalue())
         logs = max(self.out.glob('run-*'))
         self.assertNotIn(f'LOAD {weights["address"]:#x} ', (logs / 'positive/load.log').read_text())  # resumed
+
+    def test_a_store_into_any_read_only_load_fails_the_run(self):
+        segments = json.loads((self.bundle / 'loader-manifest.json').read_text())['segments']
+        # The parameters start the first of these loads, and an instruction image ends it.
+        places = [at for row in segments if not row['flags'] & 2 for at in (row['address'], row['address'] + row['file_bytes'] - 1)]
+        self.assertGreaterEqual(len(places), 2)
+        board = self.board()
+        for at in places:
+            board.stray = at
+            with self.subTest(address=hex(at)):
+                with self.assertRaisesRegex(TransportError, 'the program changed its read-only load'):
+                    ddr.execute(self.bundle, board, self.root / hex(at), simulate=True)
+                board.write(at, bytes([board.read(at, 1)[0] ^ 1]))  # the next run changes only its own byte
 
     def test_interrupted_load_resumes_and_runs_exact(self):
         first = self.board(fail_write=4)
@@ -504,7 +563,7 @@ class SimulatedExitWordTests(unittest.TestCase):
         bundle = root / 'bundle'; bundle.mkdir()
         window = dict(address=base + 0x10000, bytes=0x1000)
         (bundle / 'manifest.json').write_text(json.dumps(dict(runner=dict(record_tag='ATLAS'), deployment=dict(
-            window=window, allocations=[dict(window, name='scratch')], inputs=[], outputs=[], provider=dict(images=[])))))
+            window=window, allocations=[dict(window, name='scratch')], inputs=[], outputs=[], provider=dict(images=[], regions=[])))))
         board = ddr_sim.SimulatedBoard(root / 'board', bundle, 'synthetic-board',
                                        dict(address=base, bytes=ddr_region['capacity_bytes']))
         self.addCleanup(board.close)

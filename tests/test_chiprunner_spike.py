@@ -29,6 +29,7 @@ void step(void) {
   unsigned starts = STARTS;  /* forwarded to the functional runtime: no launch has started */
   for (int i = 0; i < 4; i++) out[i] = (unsigned char)(in[i] + 1 + starts);
   put("ATLAS STATUS %s CYCLES 1\n");
+  put("ATLAS TICKS LOAD 0 START 0 WAIT 0 CALLS 0\n");
   put("ATLAS HASH y public_output %s\n");  /* the expected output's digest, fixed at build time */
   if (%d) put("ATLAS COMPLETE\n");
   for (;;) {}
@@ -63,7 +64,8 @@ def bundle(root, timeout=120, steps=1, **options):
     for i, value in enumerate(data):
         (root / ('v%d.bin' % i)).write_bytes(value)
     output = dict(id='y', address=BASE + 64, bytes=4)
-    (root / 'deployment.json').write_text(json.dumps(dict(hash_ranges=[dict(output, role='public_output')])))
+    (root / 'deployment.json').write_text(json.dumps(dict(hash_ranges=[dict(output, role='public_output')],
+                                                          provider=dict(images=[], regions=[]))))
     regions = []
     for i in range(steps):
         build(root, 'step%d.elf' % i, hashlib.sha256(data[i + 1]).hexdigest(), **options)

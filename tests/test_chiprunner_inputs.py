@@ -111,6 +111,7 @@ def peers(manifest, *, status=0, write_outputs=True, fail_dump_after=None, corru
             data = '%s STATUS %d CYCLES 9\n' % (tag, status)
             if status:
                 console.write(data.encode()); raise run_kit.NumericalError('UART reported nonzero status')
+            data += tag + ' TICKS LOAD 1 START 2 WAIT 3 CALLS 7\n'
             for row in manifest['deployment']['outputs']:
                 raw = bytes(memory[row['address']+i] for i in range(row['bytes']))
                 data += '%s HASH %s %s %s\n' % (tag, row['id'], row['role'], hashlib.sha256(raw).hexdigest())

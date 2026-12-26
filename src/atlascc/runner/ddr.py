@@ -302,6 +302,11 @@ def execute(bundle, transport, logs, *, negative=False, simulate=False):
     transport.start(run['entry'], run['tohost'])
     with (logs / 'uart.log').open('wb') as console:
         text = transport.records(run['timeout_cycles'], console, run['tag']).decode('utf-8', 'replace')
+    if simulate:
+        # Nothing on the chip forbids a store into a read-only chunk, and the next run on this board would trust it.
+        for row in run['rows']:
+            if not row['writable'] and not _verified(transport, Journal.key(row)):
+                raise TransportError(f'the program changed its read-only load of {row["bytes"]} bytes at {row["address"]:#x}')
     reported = step_hashes(run['hash_ranges'], text, run['tag'])
     exit_word = None
     if run['tohost'] is not None:

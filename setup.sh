@@ -24,6 +24,9 @@ LOG=/dev/null
 source "$HERE/scripts/pins.sh"
 step() { echo "atlascc setup: $*" | tee -a "$LOG"; }
 die() { echo "atlascc setup: $*" | tee -a "$LOG" >&2; exit 1; }
+# A tool that catches Ctrl-C can exit 0; the trap still stops setup, and writes past a step's log redirection.
+exec {terminal}>&2
+trap 'die "interrupted; run ./setup.sh again" 2>&$terminal' INT
 q() { printf '%q' "$1"; }  # shell-quote one path
 
 test "$(uname -s)-$(uname -m)" = Linux-x86_64 || die "only Linux x86-64 is supported"
@@ -55,13 +58,29 @@ conda_pins=$(conda_fingerprint "$HERE")
 pins=$(recorded_pins "$HERE")
 build_pins=$(build_fingerprint "$HERE" /dev/stdin <<< "$pins")
 install_record=$(printf '%s\n' "$HERE" "$revision" "$conda_pins" "$build_pins")
+# penguin-perfmodel and the checker's library live in the checkout's ignored target folder, outside the install.
+penguin_ready() {
+  ( source "$base/${previous%/*}/env.sh" &&
+    "$ATLAS_MODEL_CHECKER_PYTHON" -I -c 'import sys, types; sys.path.insert(0, sys.argv[1]); import penguin_numerics
+penguin_numerics.subprocess = types.SimpleNamespace(run=lambda *args, **kwargs: sys.exit("not built"))
+penguin_numerics.library()' "$ATLAS_ROOT/python/atlas_mlir/exactness" ) > /dev/null 2>&1
+}
 if [[ -n $previous && $(cat "$base/$previous") = "$install_record" &&
       $(checkout_pins "$HERE") = "$pins" ]]; then
-  step "already installed at $base/${previous%/*}"
-  exit 0
+  if penguin_ready; then
+    step "already installed at $base/${previous%/*}"
+    exit 0
+  fi
+  step "penguin-perfmodel or its arithmetic library is missing or changed; rebuilding"
 fi
 
+# Under the lock, an install that setup marked and that lacks .done-setup is left over from an interrupted or failed run.
+for partial in "$base"/install.????????; do
+  [[ -L $partial || ! -f $partial/.atlascc-setup || -e $partial/.done-setup ]] || rm -rf -- "$partial"
+done
+
 P=$(mktemp -d "$base/install.XXXXXXXX")
+touch "$P/.atlascc-setup"
 LOG=$P/setup.log
 step "prefix $P, package manager $CONDA"
 printf '%s\n' "$install_record" > "$P/manifest"
@@ -84,8 +103,8 @@ pip_locked() {  # pip_locked PYTHON LOCK: exact versions, each wheel checked aga
   "$1" -m pip install -q --require-hashes --no-deps --only-binary :all: --extra-index-url "$TORCH_INDEX" -r "$L/$2"
 }
 
-# 1. Toolchains: MLIR, CMake, and a C++ compiler to build atlas-opt; the RISC-V tools; Python 3.14 and the
-#    C compiler the exactness checker is qualified with.
+# 1. Toolchains: MLIR, clang, CMake, and a C++ compiler to build atlas-opt; Rust to build penguin-perfmodel; the RISC-V tools;
+#    Python 3.14 for the exactness checker.
 env_create build
 env_create riscv
 env_create checker
@@ -95,10 +114,12 @@ for tool in gcc ar ld objcopy; do
   ! ldd "$R/riscv-tools/bin/riscv64-unknown-elf-$tool" | grep -q 'not found' || die "riscv64-unknown-elf-$tool cannot load its libraries"
 done
 for tool in cmake make ninja dtc; do ln -sfn "$B/bin/$tool" "$P/bin/$tool"; done
+# Merlin links host regions with this library, and the package has it only under its versioned name.
+ln -sfn libmlir_c_runner_utils.so.23.1 "$B/lib/libmlir_c_runner_utils.so"
 # Deployment compiles native host C with gcc and the Spike plugin with g++.
 ln -sfn "$B/bin/x86_64-conda-linux-gnu-gcc" "$P/bin/gcc"
 ln -sfn "$B/bin/x86_64-conda-linux-gnu-g++" "$P/bin/g++"
-# The checker compiles its arithmetic library with `cc` and binds that binary's hash in its qualification.
+# Authored applications compile their native host code with `cc`.
 ln -sfn "$C/bin/x86_64-conda-linux-gnu-gcc" "$P/bin/cc"
 
 # Build the compiler wheel against locked MLIR.
@@ -130,6 +151,7 @@ mkdir -p "$P/build/spike"
     make -j"${CMAKE_BUILD_PARALLEL_LEVEL:-4}" && make install ) >> "$LOG" 2>&1 || die "building Spike failed; see $LOG"
 test -x "$S/bin/spike" && test -f "$S/include/riscv/extension.h" || die "Spike is missing from $S"
 ! ldd "$S/bin/spike" | grep -q 'not found' || die "Spike cannot load its libraries"
+rm -rf -- "$P/build"  # Spike's objects, about 3 GB
 
 # 4. Install the submodule capture stack without resolving upstream Git URLs.
 step "installing atlascc and its capture stack"
@@ -144,6 +166,8 @@ git -C "$SOURCES/atlas-torchao" archive "$(source_pin atlas-torchao)" -- . "${gi
   "$P/venv/bin/python" -m pip install -q --no-deps "$WHEEL[oot]" &&
   "$P/venv/bin/python" -m pip install -q --no-deps --no-build-isolation "$HERE"; } >> "$LOG" 2>&1 \
   || die "installing atlascc failed; see $LOG"
+# PyTorch compiles C++ with the install's g++ and would load the result with the host's older libstdc++.
+ln -s "$B/lib/libstdc++.so.6" "$P"/venv/lib/python3.12/site-packages/torch/lib/
 
 # 5. The checker environment runs the pinned numerical model on Python 3.14.
 step "installing the exactness checker environment"
@@ -162,15 +186,13 @@ export ATLASCC_INSTALL_ROOT=$(q "$P")
 export ATLASCC_INSTALLED_REVISION=$(q "$revision")
 export ATLASCC_SOURCE_ROOT=$(q "$HERE")
 export PATH=$(q "$P/bin"):$(q "$P/venv/bin"):$(q "$R/riscv-tools/bin")\${PATH:+:\$PATH}
-export ATLAS_NPU_MODEL_ROOT=$(q "$SOURCES/npu_model") NPU_MODEL_ROOT=$(q "$SOURCES/npu_model")
+export ATLAS_PENGUIN_ROOT=$(q "$SOURCES/penguin-perfmodel")
 export ATLAS_BAREMETAL_IDE=$(q "$SOURCES/Baremetal-IDE") ATLAS_TORCHAO_ROOT=$(q "$SOURCES/atlas-torchao")
-export ATLAS_MODEL_CHECKER_PYTHON=$(q "$C/bin/python") ATLAS_MODEL_CHECKER_PYTHONPATH=$(q "$SOURCES/npu_model")
-export ATLAS_MODEL_CHECKER_CC=$(q "$P/bin/cc")
-export COMPOSED_MODEL_PYTHON=$(q "$C/bin/python") ATLAS_CHECKER_QUALIFICATION=$(q "$P/qualification")
+export ATLAS_MODEL_CHECKER_PYTHON=$(q "$C/bin/python") COMPOSED_MODEL_PYTHON=$(q "$C/bin/python")
 export SPIKE=$(q "$S/bin/spike") SPIKE_INCLUDE=$(q "$S/include")
 export ATLAS_ROOT=$(q "$atlas_source") ATLAS_OOT_BIN_DIR=$(q "$atlas_bin")
 export MERLIN_OOT_DESIGN=$(q "$SOURCES/merlin/examples/designs/atlas/spec") MERLIN_MLIR_INSTALL=$(q "$B")
-export ATEN_CPU_CAPABILITY=default
+export MERLIN_MLIR_OPT=$(q "$B/bin/mlir-opt") MERLIN_MLIR_TRANSLATE=$(q "$B/bin/mlir-translate") MERLIN_CLANG=$(q "$B/bin/clang")
 export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
 EOF
 for name in "${source_names[@]}"; do
@@ -182,14 +204,19 @@ done
 cat >> "$P/env.sh" <<'EOF'
 unset _atlascc_git ATLAS_MODEL_CHECKER MERLIN_NATIVE_SNAPSHOT
 EOF
-# Qualify the checker arithmetic using the installed wheel and numerical model.
-step "qualifying the exactness checker arithmetic"
-exactness=$("$P/venv/bin/python" -I -c 'import importlib.util as u; print(u.find_spec("atlas_mlir").submodule_search_locations[0])')/exactness \
-  || die "the installed atlas-mlir has no checker directory"
-PATH=$P/bin:$PATH PYTHONPATH=$SOURCES/npu_model "$C/bin/python" "$exactness/qualify.py" --model-root "$SOURCES/npu_model" \
-  --model-pin "$(source_pin npu_model)" --compiler "$P/bin/cc" --out "$P/qualification" --cache "$P/cache/native" \
-  >> "$LOG" 2>&1 || die "checker qualification failed; see $LOG"
-cp "$L/memory-qualification.json" "$P/qualification/"
+# Build penguin-perfmodel with the RTL's numerics into its checkout's ignored target folder, where atlas-mlir looks for
+# it, and the checker's library over its rtl-math, so deploy needs no cargo. The build downloads LibTorch into that folder.
+# If the result does not load, the folder is rebuilt from empty once.
+step "building penguin-perfmodel $(source_pin penguin-perfmodel) with rtl-numerics"
+( export PATH=$B/bin:$PATH CC=$B/bin/x86_64-conda-linux-gnu-cc CXX=$B/bin/x86_64-conda-linux-gnu-c++
+  export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=$B/bin/x86_64-conda-linux-gnu-cc CARGO_HOME=$P/cargo
+  export ATLAS_PENGUIN_ROOT=$SOURCES/penguin-perfmodel
+  build() {
+    "$C/bin/python" -I "$atlas_source/python/atlas_mlir/exactness/penguin_model.py" "$ATLAS_PENGUIN_ROOT" &&
+      "$C/bin/python" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import penguin_numerics; penguin_numerics.library()' \
+        "$atlas_source/python/atlas_mlir/exactness"
+  }
+  build || { rm -rf -- "$ATLAS_PENGUIN_ROOT/target" && build; } ) >> "$LOG" 2>&1 || die "building penguin-perfmodel failed; see $LOG"
 
 # Validate the exporter already present in the submodules.
 source "$P/env.sh"

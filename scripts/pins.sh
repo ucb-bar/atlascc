@@ -1,5 +1,5 @@
 # Shared by setup and the installation check. Pass the checkout as the first argument.
-source_names=(atlas-mlir merlin model2MLIR atlas-torchao Baremetal-IDE npu_model riscv-isa-sim)
+source_names=(atlas-mlir merlin model2MLIR atlas-torchao Baremetal-IDE penguin-perfmodel riscv-isa-sim)
 git_excludes=(':(exclude,icase)*hammer*' ':(exclude,icase)*vlsi*'
               ':(exclude,icase)*tstech16c*' ':(exclude,icase)*tstech16i*')
 
@@ -12,7 +12,7 @@ conda_fingerprint() {
 }
 
 build_fingerprint() {
-  fingerprint "$1"/locks/pip-*.txt "$2" "$1/locks/memory-qualification.json" \
+  fingerprint "$1"/locks/pip-*.txt "$2" \
     "$1/setup.sh" "$1/.gitmodules" "$1/scripts/pins.sh" "$1/scripts/submodules.sh" \
     "$1/pyproject.toml"
 }

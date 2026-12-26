@@ -1,4 +1,5 @@
 """Atlascc preflight against published deployment fixtures."""
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -27,6 +28,32 @@ class KitTests(unittest.TestCase):
                 with patch.object(preflight, 'dry_preflight', side_effect=interrupt), self.assertRaises(KeyboardInterrupt):
                     preflight.deployment_preflight(out)
                 self.assertFalse((out / 'jtag-ready.json').exists())
+
+    def test_placed_status_cannot_run_with_a_generic_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            published_out(out)
+            check = out / 'kit/qualification/check.json'
+            graph = out / 'kit/application/image-graph.json'
+            graph.write_text('{}')
+            status = dict(status='PACKAGED', transport='jtag', fixture=0,
+                          placed_check_sha256=preflight.digest(check), placed_compile_sha256=preflight.digest(graph))
+            (out / 'deploy-status.json').write_text(json.dumps(status))
+            with self.assertRaisesRegex(Refusal, 'placed verification'):
+                run.execute(out, simulate=True)
+            del status['placed_check_sha256'], status['placed_compile_sha256']
+            (out / 'deploy-status.json').write_text(json.dumps(status))
+            with self.assertRaisesRegex(Refusal, 'changed since qualification'):
+                run.execute(out, simulate=True)
+
+    def test_provider_claim_requires_placed_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            published_out(out)
+            status = dict(status='PACKAGED', transport='jtag', provider='placed')
+            (out / 'deploy-status.json').write_text(json.dumps(status))
+            with self.assertRaisesRegex(Refusal, 'changed since qualification'):
+                run.execute(out, simulate=True)
 
     def test_receipt_is_bound_to_inventory(self):
         with tempfile.TemporaryDirectory() as tmp:
