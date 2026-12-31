@@ -1,6 +1,6 @@
 [submodule "sources/atlas-mlir"]
 	path = sources/atlas-mlir
-	url = https://github.com/reed-nicolas/atlas-mlir.git
+	url = https://github.com/ucb-bar/atlas-mlir.git
 [submodule "sources/merlin"]
 	path = sources/merlin
 	url = https://github.com/ucb-bar/merlin.git
